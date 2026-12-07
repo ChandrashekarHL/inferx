@@ -10,9 +10,13 @@ Every change to a locked choice in the plan goes here with its date (plan sectio
 | 2026-12-07 | new | Work that needs a quiet machine (profiling P1-P6, 122B and 27B labels) runs before 22 Dec or after 31 Dec. From 22 to 31 Dec prana-api and the Docker services stay up and untouched. | Project lead's presentation. |
 | 2026-12-07 | D5 (provisional) | vLLM v0.34.0, official image `vllm/vllm-openai:v0.34.0` (arm64, CUDA 13.0), pulled digest `sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` (vllm 0.34.0, torch 2.14.0+cu130). All `vllm serve` flags in plan section 13.1 exist in this release; reasoning parser `qwen3` is registered. Becomes final only if it passes the smoke test on the GB10. | Newest stable on PyPI and Docker Hub on 2026-12-07. Fallback: NVIDIA's `nvcr.io/nvidia/vllm` image. |
 | 2026-12-07 | new | INFERX uses ports 8200-8211 on the Spark, bound to 127.0.0.1: 8200 gateway, 8201-8211 one per instance. | Port 8001 from the plan is taken by another service on the Spark. |
+| 2026-12-07 | D7 | Concurrent design: several instances may generate at once. The cost model carries an interference factor. | Smoke test: two vLLM servers run side by side on the GB10 without MPS; each runs at roughly half speed while both generate (`smoke_2026-12-07.md`). |
+| 2026-12-07 | new | The orchestrator never uses level-1 sleep. Tiers are: resident, asleep (level 2), stopped. | P1 on the 35B: level 1 frees 12 GB of 48.5, and waking from it leaves the node about 30 GB lower, 5 of 5 repeats (`p1_swap_tiers_35b_2026-12-07.md`). |
+| 2026-12-07 | new | Cold-tier tests evict only the model's own files with `posix_fadvise(DONTNEED)`, not `drop_caches`. | No sudo needed and other tenants' file cache is left alone. Verified: file cache fell by 35 GiB. |
+| 2026-12-07 | new | MPS and the GPU clock-cap sweep (P5, E11) are not run. | Both change node-wide behaviour for production Ollama; with no wall meter the clock cap's benefit cannot be measured. The project lead did not ask for either. |
 
 ## Open
-D2 (faculty guide, weekly hours), D3 (27B slot: 3.6 by default), D4 (4-bit formats), D7 (concurrent or one-active), D8-D12.
+D2 (faculty guide, weekly hours), D3 (27B slot: 3.6 by default), D4 (4-bit formats), D8-D12.
 
 ## Notes on the plan's numbers
 - Figure 2's "all 11 instances = 234.5 GB" implies no cache reserve for the 122B model; with the per-model reserves in `configs/instances.yaml` (which reproduce the other three bars exactly) the total is 242.5 GB. All of these are estimates until P2.
