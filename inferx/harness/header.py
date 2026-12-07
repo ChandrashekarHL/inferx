@@ -15,6 +15,14 @@ def _run(cmd: list[str]) -> str:
         return ""
 
 
+def _commit() -> str:
+    """The commit of the running code: from git, or from the .commit file a deploy leaves behind."""
+    marker = Path(__file__).resolve().parents[2] / ".commit"
+    if marker.exists():
+        return marker.read_text(encoding="utf-8").strip()
+    return _run(["git", "rev-parse", "HEAD"]) or "unknown"
+
+
 def collect(node: str, kind: str, extra: dict | None = None) -> dict:
     smi = _run(["nvidia-smi", "--query-gpu=name,driver_version,clocks.gr,clocks.max.graphics,temperature.gpu",
                 "--format=csv,noheader,nounits"])
@@ -30,7 +38,7 @@ def collect(node: str, kind: str, extra: dict | None = None) -> dict:
     return {
         "node": node, "kind": kind,
         "started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "git_commit": _run(["git", "rev-parse", "HEAD"]) or "unknown",
+        "git_commit": _commit(),
         "kernel": platform.release(), "machine": platform.machine(), "python": platform.python_version(),
         "gpu_name": gpu[0] if gpu else "", "driver": gpu[1] if len(gpu) > 1 else "",
         "clock_mhz": float(gpu[2]) if len(gpu) > 2 else None,
