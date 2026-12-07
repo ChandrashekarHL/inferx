@@ -1,0 +1,17 @@
+# Decision log
+
+Every change to a locked choice in the plan goes here with its date (plan section 16).
+
+| Date | ID | Decision | Why |
+|---|---|---|---|
+| 2026-12-07 | D1 | Start date 7 Dec 2026. Phases run as fast as they finish; plan dates are upper bounds, not a schedule to wait for. | Project lead's call. |
+| 2026-12-07 | D6 | No wall power meter. Energy is `nvidia-smi` GPU power only, labelled "GPU only" in every table, logged through Weights & Biases. Energy is a secondary result. | No meter available; zero budget. |
+| 2026-12-07 | new | Primary live memory budget is 72 GB. 105 GB is kept as a simulator-only point. | The Spark is shared: production `qwen3:8b` (11.5 GB) stays loaded. Measured 92 GB available on 2026-12-07 with prana-api still up. |
+| 2026-12-07 | new | Work that needs a quiet machine (profiling P1-P6, 122B and 27B labels) runs before 22 Dec or after 31 Dec. From 22 to 31 Dec prana-api and the Docker services stay up and untouched. | Project lead's presentation. |
+| 2026-12-07 | D5 (provisional) | vLLM v0.34.0, official image `vllm/vllm-openai:v0.34.0` (arm64, CUDA 13.0), index digest `sha256:e40eb982...` to be re-recorded from `docker inspect` after the pull. Becomes final only if it passes the smoke test on the GB10. | Newest stable on PyPI and Docker Hub on 2026-12-07. Fallback: NVIDIA's `nvcr.io/nvidia/vllm` image. |
+
+## Open
+D2 (faculty guide, weekly hours), D3 (27B slot: 3.6 by default), D4 (4-bit formats), D7 (concurrent or one-active), D8-D12.
+
+## Notes on the plan's numbers
+- Figure 2's "all 11 instances = 234.5 GB" implies no cache reserve for the 122B model; with the per-model reserves in `configs/instances.yaml` (which reproduce the other three bars exactly) the total is 242.5 GB. All of these are estimates until P2.

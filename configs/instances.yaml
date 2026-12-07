@@ -1,0 +1,20 @@
+# INFERX model pool v1 (plan v1.1, section 6.3).
+# weights_gb and cache_gb are ESTIMATES from parameter counts. Profiling step P2
+# replaces them with measured values; do not quote them as results.
+# "4bit" is a placeholder format until decision D4 fixes NVFP4 / AWQ / GPTQ per model.
+thinking_budgets: [0, 512, 2048, 8192]
+answer_cap_tokens: 2048
+total_cap_tokens: 10240
+
+instances:
+  - {model: qwen3.5-2b,        fmt: fp8,       bits: 8, kind: dense, active_b: 2,  weights_gb: 2.0,  cache_gb: 3.0, repo: Qwen/Qwen3.5-2B}
+  - {model: qwen3.5-2b,        fmt: 4bit,      bits: 4, kind: dense, active_b: 2,  weights_gb: 1.5,  cache_gb: 3.0, repo: null}
+  - {model: qwen3.5-4b,        fmt: fp8,       bits: 8, kind: dense, active_b: 4,  weights_gb: 4.0,  cache_gb: 3.0, repo: Qwen/Qwen3.5-4B}
+  - {model: qwen3.5-4b,        fmt: 4bit,      bits: 4, kind: dense, active_b: 4,  weights_gb: 3.0,  cache_gb: 3.0, repo: null}
+  - {model: qwen3.5-9b,        fmt: fp8,       bits: 8, kind: dense, active_b: 9,  weights_gb: 9.0,  cache_gb: 3.0, repo: Qwen/Qwen3.5-9B}
+  - {model: qwen3.5-9b,        fmt: 4bit,      bits: 4, kind: dense, active_b: 9,  weights_gb: 6.0,  cache_gb: 3.0, repo: null}
+  - {model: qwen3.6-27b,       fmt: fp8,       bits: 8, kind: dense, active_b: 27, weights_gb: 27.0, cache_gb: 5.0, repo: Qwen/Qwen3.6-27B-FP8}
+  - {model: qwen3.6-27b,       fmt: nvfp4,     bits: 4, kind: dense, active_b: 27, weights_gb: 16.0, cache_gb: 5.0, repo: null}
+  - {model: qwen3.6-35b-a3b,   fmt: fp8,       bits: 8, kind: moe,   active_b: 3,  weights_gb: 35.0, cache_gb: 6.0, repo: Qwen/Qwen3.6-35B-A3B-FP8}
+  - {model: qwen3.6-35b-a3b,   fmt: nvfp4,     bits: 4, kind: moe,   active_b: 3,  weights_gb: 21.0, cache_gb: 6.0, repo: null}
+  - {model: qwen3.5-122b-a10b, fmt: gptq-int4, bits: 4, kind: moe,   active_b: 10, weights_gb: 70.0, cache_gb: 8.0, repo: Qwen/Qwen3.5-122B-A10B-GPTQ-Int4}
