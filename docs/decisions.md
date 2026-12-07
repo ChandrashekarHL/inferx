@@ -8,7 +8,8 @@ Every change to a locked choice in the plan goes here with its date (plan sectio
 | 2026-12-07 | D6 | No wall power meter. Energy is `nvidia-smi` GPU power only, labelled "GPU only" in every table, logged through Weights & Biases. Energy is a secondary result. | No meter available; zero budget. |
 | 2026-12-07 | new | Primary live memory budget is 72 GB. 105 GB is kept as a simulator-only point. | The Spark is shared: production `qwen3:8b` (11.5 GB) stays loaded. Measured 92 GB available on 2026-12-07 with prana-api still up. |
 | 2026-12-07 | new | Work that needs a quiet machine (profiling P1-P6, 122B and 27B labels) runs before 22 Dec or after 31 Dec. From 22 to 31 Dec prana-api and the Docker services stay up and untouched. | Project lead's presentation. |
-| 2026-12-07 | D5 (provisional) | vLLM v0.34.0, official image `vllm/vllm-openai:v0.34.0` (arm64, CUDA 13.0), index digest `sha256:e40eb982...` to be re-recorded from `docker inspect` after the pull. Becomes final only if it passes the smoke test on the GB10. | Newest stable on PyPI and Docker Hub on 2026-12-07. Fallback: NVIDIA's `nvcr.io/nvidia/vllm` image. |
+| 2026-12-07 | D5 (provisional) | vLLM v0.34.0, official image `vllm/vllm-openai:v0.34.0` (arm64, CUDA 13.0), pulled digest `sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` (vllm 0.34.0, torch 2.14.0+cu130). All `vllm serve` flags in plan section 13.1 exist in this release; reasoning parser `qwen3` is registered. Becomes final only if it passes the smoke test on the GB10. | Newest stable on PyPI and Docker Hub on 2026-12-07. Fallback: NVIDIA's `nvcr.io/nvidia/vllm` image. |
+| 2026-12-07 | new | INFERX uses ports 8200-8211 on the Spark, bound to 127.0.0.1: 8200 gateway, 8201-8211 one per instance. | Port 8001 from the plan is taken by another service on the Spark. |
 
 ## Open
 D2 (faculty guide, weekly hours), D3 (27B slot: 3.6 by default), D4 (4-bit formats), D7 (concurrent or one-active), D8-D12.
