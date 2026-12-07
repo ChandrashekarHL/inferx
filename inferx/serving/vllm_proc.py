@@ -24,6 +24,7 @@ class ServerSpec:
     gpu_fraction: float
     max_model_len: int = 32768
     max_num_seqs: int = 32
+    quantization: str | None = None   # vLLM load-time quantization, e.g. "fp8_per_tensor" or "mxfp4"
     hf_home: str = "~/inferx/hf"
     image: str = IMAGE
 
@@ -38,6 +39,10 @@ class ServerSpec:
     def docker_cmd(self) -> list[str]:
         if not 0 < self.gpu_fraction <= 1:
             raise ValueError("gpu_fraction must be in (0, 1]")
+        quant = ["--quantization", self.quantization] if self.quantization else []
+        return self._base_cmd() + quant
+
+    def _base_cmd(self) -> list[str]:
         return ["docker", "run", "-d", "--rm", "--name", self.name, "--gpus", "all", "--ipc=host",
                 "--oom-score-adj", "500", "-p", f"127.0.0.1:{self.port}:8000",
                 "-v", f"{os.path.expanduser(self.hf_home)}:/root/.cache/huggingface",

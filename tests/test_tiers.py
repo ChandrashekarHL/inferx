@@ -16,6 +16,9 @@ def test_docker_cmd_is_local_only_and_pinned():
     assert cmd[cmd.index("--max-num-seqs") + 1] == "32"
     assert any(c.startswith("vllm/vllm-openai@sha256:") for c in cmd)      # digest, never a moving tag
     assert not any(c.startswith("0.0.0.0") for c in cmd)
+    assert "--quantization" not in cmd
+    quant = vp.ServerSpec(repo="x/y", port=1, gpu_fraction=0.2, quantization="fp8_per_tensor").docker_cmd()
+    assert quant[-2:] == ["--quantization", "fp8_per_tensor"]
     with pytest.raises(ValueError):
         vp.ServerSpec(repo="x/y", port=1, gpu_fraction=1.5).docker_cmd()
 
