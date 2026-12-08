@@ -37,6 +37,7 @@ class FakeModel:
             return {"choices": [{"message": {"content": "quick answer"}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 10, "completion_tokens": 4, "completion_tokens_details": None}}
         assert "thinking_token_budget" not in body and body["return_token_ids"] is True
+        assert body["chat_template_kwargs"] == {"enable_thinking": True}
         whole = [7] * self.LENGTHS[question] + [MARK] + [5000, 5001, 5002]   # reasoning ids never equal the marker
         ids = whole[: body["max_tokens"]]
         answered = MARK in ids
@@ -94,9 +95,9 @@ def test_collect_runs_every_stage_and_truncates_only_when_the_budget_bites(tmp_p
     assert all(c["prompt"][:3] == [1, 2, 3] and c["prompt"][-4:] == STOP for c in cut_calls)
     assert all(c["max_tokens"] == labels.ANSWER_CAP and c["temperature"] == 1.0 for c in cut_calls)
     assert sorted(len(c["prompt"]) for c in cut_calls)[:4] == [3 + 511 + 4] * 4
-    think_calls = [b for p, b in model.calls if p == "/v1/chat/completions" and "chat_template_kwargs" not in b]
+    think_calls = [b for p, b in model.calls if p == "/v1/chat/completions" and "return_token_ids" in b]
     assert all(b["temperature"] == 1.0 and b["top_k"] == 20 and b["max_tokens"] == 8191 for b in think_calls)
-    off_calls = [b for p, b in model.calls if p == "/v1/chat/completions" and "chat_template_kwargs" in b]
+    off_calls = [b for p, b in model.calls if p == "/v1/chat/completions" and "return_token_ids" not in b]
     assert all(b["temperature"] == 0.7 and b["max_tokens"] == labels.ANSWER_CAP for b in off_calls)
 
 
@@ -118,6 +119,10 @@ def test_budget_run_reports_failures():
     no_ids = labels.run_budget(lambda p, b: {"choices": [{"message": {"content": "x"}}], "usage": {}}, "m", item,
                                512, MARK, STOP)
     assert no_ids["ok"] is False and "token ids" in no_ids["error"]
+    off_template = labels.run_budget(lambda p, b: {
+        "choices": [{"message": {"content": "x"}, "token_ids": [5], "finish_reason": "stop"}],
+        "prompt_token_ids": [1, 2, MARK, 3], "usage": {"prompt_tokens": 4}}, "m", item, 512, MARK, STOP)
+    assert off_template["ok"] is False and "thinking is off" in off_template["error"]
     full = labels.run_budget(FakeModel(), "m", item, 8192, MARK, STOP, keep_ids=True)
     cut = labels.run_trunc(FakeModel(fail_continue=True), "m", item, 512, full, MARK, STOP)
     assert cut["ok"] is False and cut["method"] == "trunc"

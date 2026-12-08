@@ -21,6 +21,9 @@ of the full run (measured), so `trunc-N` repeats exactly what `direct-N` saw; on
 answer differs. If the full reasoning is shorter than the cut, the budget never bites and the full
 result is copied.
 
+Thinking is always asked for explicitly (enable_thinking true or false): the chat templates of the
+0.8B and 2B models turn it off by default, the larger ones turn it on.
+
 Sampling follows the Qwen model card ("general tasks") for each mode. Grading is a separate step.
 """
 from __future__ import annotations
@@ -127,13 +130,16 @@ def run_budget(post: Post, model: str, item: dict, budget: int, marker: int, sto
     t0, seed, cut = time.perf_counter(), seed_for(item["qid"], sample), budget - 1
     out = post("/v1/chat/completions", {
         "model": model, "messages": [{"role": "user", "content": item["prompt"]}], "max_tokens": cut,
-        "seed": seed, "return_token_ids": True, **SAMPLING_THINK})
+        "seed": seed, "return_token_ids": True, "chat_template_kwargs": {"enable_thinking": True},
+        **SAMPLING_THINK})
     if "error" in out or not out.get("choices"):
         return {"ok": False, "error": str(out.get("error", "no choices"))[:300], "method": "direct"}
     choice = out["choices"][0]
     msg, ids, prompt_ids = choice["message"], choice.get("token_ids") or [], out.get("prompt_token_ids") or []
     if not ids or not prompt_ids:
         return {"ok": False, "error": "server returned no token ids", "method": "direct"}
+    if marker in prompt_ids[-4:]:                       # the template closed the reasoning itself
+        return {"ok": False, "error": "thinking is off in the prompt", "method": "direct"}
     closed = marker in ids
     n_reason = ids.index(marker) if closed else len(ids)
     answer, finish, total, calls = msg.get("content") or "", choice.get("finish_reason") or "", len(ids), 1
