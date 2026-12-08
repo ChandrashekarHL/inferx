@@ -6,13 +6,18 @@
 Stages, each resumable (one JSON line per finished query, appended as it finishes):
     off        thinking off
     full       thinking with the largest budget; keeps the reasoning token ids
-    trunc-N    budget N made from `full`: the reasoning cut where a budget of N would cut it, the
-               end-of-reasoning marker appended, and only the answer generated
-    direct-N   budget N run directly with thinking_token_budget (the check for hypothesis H7)
+    trunc-N    budget N made from `full`: the reasoning cut after N-1 tokens, the early-stop sentence
+               appended, and only the answer generated
+    direct-N   budget N run from scratch the way the gateway will serve it (the check for hypothesis H7)
 
-Measured on vLLM 0.34.0 with Qwen3.5-4B (7 Dec 2026): a budget of N lets the model write N-1 reasoning
-tokens and then forces the marker, and with a fixed seed those N-1 tokens are identical to the first
-N-1 tokens of the full run. So `trunc-N` repeats exactly what `direct-N` saw; only the sampling of the
+How a budget of N is applied (decision D9): the model may write N-1 reasoning tokens. If it is still
+reasoning then, Qwen's early-stop sentence and the end-of-reasoning marker are appended and it must
+answer. vLLM's own thinking_token_budget is not used: it appends the bare marker, and on Qwen3.5-4B the
+model then carried on reasoning inside the visible answer (7-8 Dec 2026, 40 queries: 52.5% correct at
+budget 512 against 67.5% with the sentence, and 75% with thinking off).
+
+With a fixed seed the first N-1 reasoning tokens of a direct run are identical to the first N-1 tokens
+of the full run (measured), so `trunc-N` repeats exactly what `direct-N` saw; only the sampling of the
 answer differs. If the full reasoning is shorter than the cut, the budget never bites and the full
 result is copied.
 
@@ -33,9 +38,11 @@ from pathlib import Path
 
 BUDGETS = (512, 2048)            # made by truncation
 FULL_BUDGET = 8192
-ANSWER_CAP = 2048
-TOTAL_CAP = 10240
+ANSWER_CAP = 4096                # at 2048, a third of the 4B's thinking-off answers were cut off and graded wrong
 END_MARKER = "</think>"
+# The sentence Qwen's own serving stack inserts when a thinking budget runs out.
+EARLY_STOP = ("\n\nConsidering the limited time by the user, I have to give the solution based on the thinking "
+              "directly now.\n" + END_MARKER + "\n\n")
 SAMPLING_THINK = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 1.5}
 SAMPLING_OFF = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}
 
@@ -69,7 +76,7 @@ def end_marker_id(post: Post, model: str) -> int:
     return tokens[0]
 
 
-def _chat_record(out: dict, method: str, t0: float, keep_ids: bool) -> dict:
+def _chat_record(out: dict, method: str, t0: float) -> dict:
     if "error" in out or not out.get("choices"):
         return {"ok": False, "error": str(out.get("error", "no choices"))[:300], "method": method}
     choice, usage = out["choices"][0], out["usage"]
@@ -80,10 +87,6 @@ def _chat_record(out: dict, method: str, t0: float, keep_ids: bool) -> dict:
            "answer_tokens": usage["completion_tokens"] - reasoning_tokens,
            "prompt_tokens": usage["prompt_tokens"], "finish_reason": choice.get("finish_reason") or "",
            "e2e_s": time.perf_counter() - t0}
-    if keep_ids:
-        rec["reasoning"] = msg.get("reasoning") or msg.get("reasoning_content") or ""
-        rec["token_ids"] = choice.get("token_ids") or []
-        rec["prompt_token_ids"] = out.get("prompt_token_ids") or []
     return rec
 
 
@@ -92,41 +95,84 @@ def run_off(post: Post, model: str, item: dict, sample: int = 0) -> dict:
     out = post("/v1/chat/completions", {
         "model": model, "messages": [{"role": "user", "content": item["prompt"]}], "max_tokens": ANSWER_CAP,
         "seed": seed_for(item["qid"], sample), "chat_template_kwargs": {"enable_thinking": False}, **SAMPLING_OFF})
-    return _chat_record(out, "off", t0, keep_ids=False)
+    return _chat_record(out, "off", t0)
 
 
-def run_budget(post: Post, model: str, item: dict, budget: int, sample: int = 0, keep_ids: bool = False) -> dict:
-    """A direct run with thinking_token_budget. budget = FULL_BUDGET with keep_ids is the `full` stage."""
-    t0 = time.perf_counter()
+def early_stop_ids(post: Post, model: str, marker: int) -> list[int]:
+    """Token ids of the early-stop sentence; it must close the reasoning exactly once."""
+    out = post("/tokenize", {"model": model, "prompt": EARLY_STOP, "add_special_tokens": False})
+    tokens = out.get("tokens") or []
+    if tokens.count(marker) != 1:
+        raise RuntimeError(f"early-stop sentence does not contain one end marker for {model}: {out}")
+    return tokens
+
+
+def _continue(post: Post, model: str, prompt_ids: list[int], max_tokens: int, seed: int) -> dict:
+    out = post("/v1/completions", {"model": model, "prompt": prompt_ids, "max_tokens": max_tokens,
+                                   "seed": seed, **SAMPLING_THINK})
+    if "error" in out or not out.get("choices"):
+        return {"error": str(out.get("error", "no choices"))[:300]}
+    choice = out["choices"][0]
+    return {"text": choice.get("text") or "", "tokens": out["usage"]["completion_tokens"],
+            "finish_reason": choice.get("finish_reason") or ""}
+
+
+def run_budget(post: Post, model: str, item: dict, budget: int, marker: int, stop: list[int],
+               sample: int = 0, keep_ids: bool = False) -> dict:
+    """Thinking with a budget, from scratch. budget = FULL_BUDGET with keep_ids is the `full` stage.
+
+    One call writes up to budget-1 tokens. If that cuts the reasoning, a second call continues after the
+    early-stop sentence; if it cuts the answer, a second call finishes the answer.
+    """
+    t0, seed, cut = time.perf_counter(), seed_for(item["qid"], sample), budget - 1
     out = post("/v1/chat/completions", {
-        "model": model, "messages": [{"role": "user", "content": item["prompt"]}],
-        "max_tokens": min(TOTAL_CAP, budget + ANSWER_CAP), "thinking_token_budget": budget,
-        "seed": seed_for(item["qid"], sample), "return_token_ids": keep_ids, **SAMPLING_THINK})
-    return _chat_record(out, "direct", t0, keep_ids)
+        "model": model, "messages": [{"role": "user", "content": item["prompt"]}], "max_tokens": cut,
+        "seed": seed, "return_token_ids": True, **SAMPLING_THINK})
+    if "error" in out or not out.get("choices"):
+        return {"ok": False, "error": str(out.get("error", "no choices"))[:300], "method": "direct"}
+    choice = out["choices"][0]
+    msg, ids, prompt_ids = choice["message"], choice.get("token_ids") or [], out.get("prompt_token_ids") or []
+    if not ids or not prompt_ids:
+        return {"ok": False, "error": "server returned no token ids", "method": "direct"}
+    closed = marker in ids
+    n_reason = ids.index(marker) if closed else len(ids)
+    answer, finish, total, calls = msg.get("content") or "", choice.get("finish_reason") or "", len(ids), 1
+    if finish == "length":
+        room = ANSWER_CAP - (len(ids) - n_reason - 1) if closed else ANSWER_CAP
+        more = _continue(post, model, prompt_ids + ids + ([] if closed else stop), room, seed)
+        if "error" in more:
+            return {"ok": False, "error": more["error"], "method": "direct"}
+        answer, finish, calls = answer + more["text"], more["finish_reason"], 2
+        total += more["tokens"] + (0 if closed else len(stop))
+    rec = {"ok": True, "error": "", "method": "direct", "answer": answer, "reasoning_tokens": n_reason,
+           "completion_tokens": total, "answer_tokens": total - n_reason,
+           "prompt_tokens": out["usage"]["prompt_tokens"], "finish_reason": finish, "calls": calls,
+           "e2e_s": time.perf_counter() - t0}
+    if keep_ids:
+        rec["token_ids"], rec["prompt_token_ids"] = ids, prompt_ids
+    return rec
 
 
-def run_trunc(post: Post, model: str, item: dict, budget: int, full: dict, marker: int, sample: int = 0) -> dict:
+def run_trunc(post: Post, model: str, item: dict, budget: int, full: dict, marker: int, stop: list[int],
+              sample: int = 0) -> dict:
     """Budget `budget` from a finished full run, without thinking again."""
-    cut = budget - 1                                    # what thinking_token_budget = budget allows
+    cut = budget - 1
     if not full.get("ok"):
         return {"ok": False, "error": "full run missing or failed", "method": "trunc"}
     ids = full["token_ids"]
     n_reason = ids.index(marker) if marker in ids else len(ids)
     if n_reason <= cut:                                 # the budget would never have cut this reasoning
-        rec = {k: v for k, v in full.items() if k not in ("reasoning", "token_ids", "prompt_token_ids")}
-        return {**rec, "method": "copied", "e2e_s": 0.0, "cut_tokens": n_reason}
+        rec = {k: v for k, v in full.items() if k not in ("token_ids", "prompt_token_ids")}
+        return {**rec, "method": "copied", "e2e_s": 0.0}
     t0 = time.perf_counter()
-    out = post("/v1/completions", {
-        "model": model, "prompt": full["prompt_token_ids"] + ids[:cut] + [marker], "max_tokens": ANSWER_CAP,
-        "seed": seed_for(item["qid"], sample), **SAMPLING_THINK})
-    if "error" in out or not out.get("choices"):
-        return {"ok": False, "error": str(out.get("error", "no choices"))[:300], "method": "trunc"}
-    choice, usage = out["choices"][0], out["usage"]
-    return {"ok": True, "error": "", "method": "trunc", "answer": choice.get("text") or "",
-            "reasoning_tokens": cut, "answer_tokens": usage["completion_tokens"],
-            "completion_tokens": cut + 1 + usage["completion_tokens"],      # reasoning + marker + answer
-            "prompt_tokens": full["prompt_tokens"], "finish_reason": choice.get("finish_reason") or "",
-            "e2e_s": time.perf_counter() - t0, "cut_tokens": cut}
+    more = _continue(post, model, full["prompt_token_ids"] + ids[:cut] + stop, ANSWER_CAP,
+                     seed_for(item["qid"], sample))
+    if "error" in more:
+        return {"ok": False, "error": more["error"], "method": "trunc"}
+    total = cut + len(stop) + more["tokens"]            # reasoning + early-stop sentence + answer
+    return {"ok": True, "error": "", "method": "trunc", "answer": more["text"], "reasoning_tokens": cut,
+            "completion_tokens": total, "answer_tokens": total - cut, "prompt_tokens": full["prompt_tokens"],
+            "finish_reason": more["finish_reason"], "calls": 1, "e2e_s": time.perf_counter() - t0}
 
 
 def read_stage(path: Path) -> dict[str, dict]:
@@ -187,23 +233,24 @@ def collect(post: Post, model: str, items: list[dict], out_dir: Path, concurrenc
             direct_items: list[dict] | None = None, sample: int = 0) -> dict[str, dict[str, dict]]:
     """Run every stage for one instance. Returns {stage: {qid: record}}."""
     marker = end_marker_id(post, model)
+    stop = early_stop_ids(post, model, marker)
     suffix = "" if sample == 0 else f".s{sample}"
     stages: dict[str, dict[str, dict]] = {}
     stages["off"] = run_stage(out_dir / f"off{suffix}.jsonl", items,
                               lambda it: run_off(post, model, it, sample), concurrency, name="off")
     stages["full"] = run_stage(out_dir / f"full{suffix}.jsonl", items,
-                               lambda it: run_budget(post, model, it, FULL_BUDGET, sample, keep_ids=True),
+                               lambda it: run_budget(post, model, it, FULL_BUDGET, marker, stop, sample, keep_ids=True),
                                concurrency, name="full")
     full = stages["full"]
     for b in budgets:
         stages[f"trunc-{b}"] = run_stage(
             out_dir / f"trunc-{b}{suffix}.jsonl", [it for it in items if it["qid"] in full],
-            lambda it, b=b: run_trunc(post, model, it, b, full[it["qid"]], marker, sample), concurrency,
+            lambda it, b=b: run_trunc(post, model, it, b, full[it["qid"]], marker, stop, sample), concurrency,
             name=f"trunc-{b}")
     for b in direct_budgets:
         stages[f"direct-{b}"] = run_stage(
             out_dir / f"direct-{b}{suffix}.jsonl", direct_items if direct_items is not None else items,
-            lambda it, b=b: run_budget(post, model, it, b, sample), concurrency, name=f"direct-{b}")
+            lambda it, b=b: run_budget(post, model, it, b, marker, stop, sample), concurrency, name=f"direct-{b}")
     return stages
 
 
@@ -231,6 +278,7 @@ def main() -> None:
         "instance": a.instance, "model": a.model, "items": len(items), "concurrency": a.concurrency,
         "sample": a.sample, "budgets": [0, *BUDGETS, FULL_BUDGET], "direct_budgets": a.direct_budgets,
         "sampling_think": SAMPLING_THINK, "sampling_off": SAMPLING_OFF, "answer_cap": ANSWER_CAP,
+        "early_stop": EARLY_STOP,
         "started_unix": time.time()}, indent=2), encoding="utf-8")
     direct = tuple(int(x) for x in a.direct_budgets.split(",") if x)
     stages = collect(http_post(a.url), a.model, items, a.out, a.concurrency, direct_budgets=direct, sample=a.sample)
